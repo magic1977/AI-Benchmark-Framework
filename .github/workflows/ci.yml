@@ -1,0 +1,33 @@
+name: Benchmark Framework CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Validate Bash
+        run: bash -n benchmark.sh
+
+      - name: Validate Python
+        run: python3 -m compileall -q src tests
+
+      - name: Unit tests
+        run: PYTHONPATH=src python3 -m unittest discover -s tests -v
+
+      - name: Hardware detection
+        run: bash benchmark.sh detect

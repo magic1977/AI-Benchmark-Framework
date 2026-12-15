@@ -1,0 +1,41 @@
+# macOS
+.DS_Store
+._*
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+*.egg-info/
+
+# Models
+*.gguf
+*.safetensors
+*.bin
+/models/
+
+# Runtime and build
+/runtime/
+build/
+.cache/
+
+# Benchmark data
+/results/
+*.log
+
+# Archives
+*.zip
+*.tar.gz
+
+# Secrets
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# IDE
+.idea/
+.vscode/
