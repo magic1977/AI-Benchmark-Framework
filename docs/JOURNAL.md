@@ -236,6 +236,19 @@ On a single RTX 4090 (24 GB), running GLM-4.7-Flash Q4_K_M with llama.cpp and CU
 
 The next step is reproducible testing across NVIDIA and AMD GPUs, including rented cloud instances, with hardware-aware model selection, Qwen and other models, and performance/cost reporting. Apple M2 Ultra is a historical reference, not an apples-to-apples comparison: model quantization and runtime differ. Concurrent inference is not equivalent to autonomous agent execution. The open-source-ready framework is currently an MVP; automated GPU runs and agentic quality tests remain to be validated. Repository: https://github.com/magic1977/AI-Benchmark-Framework
 
+### LinkedIn draft extension — real-world agentic engineering
+
+**A faster LLM does not necessarily make a faster AI agent.**
+
+On the same RTX 4090, I tested GLM-4.7-Flash and Qwen4-35B-A3B on an embedded Linux firmware engineering workflow: inspect documentation, extract a filesystem, inspect its contents, repackage the archive and validate integrity.
+
+GLM's recorded server session lasted approximately 6.5 minutes and reached 80.6K observed context occupancy. Qwen's observed workflow lasted approximately 40 minutes and reached 194.2K context occupancy. In the final stages Qwen generated around 122 tokens/s versus GLM's last UI reading of 58.6 tokens/s, yet spent substantially more time on diagnostics, custom extraction scripts and repeated validation. Qwen required an additional instruction to constrain further debugging.
+
+Qwen reported zero differences across 17,955 archive entries after stream-based repacking, while its extracted working tree retained discrepancies. Neither model's final artifacts have been independently validated. Both initialized with 202,752 context tokens, but GLM used Q8_0 KV cache and Qwen required Q4_0 after an out-of-memory failure with Q8_0. The runs were not controlled repetitions: histories, cache settings and timing boundaries differ. Qwen's supplied server log is only a late-session excerpt, and GPU energy telemetry is unavailable for these agentic runs.
+
+The practical lesson is to benchmark task completion, tool-call efficiency, context management, error recovery, repeated work, human intervention, artifact correctness and end-to-end time alongside raw token throughput. Energy and cost per completed task, independent validation and automatic loop detection are planned extensions of the framework.
+
+
 ## 15. Real-world agentic benchmark — H11 firmware workflow (2026-12-15)
 
 Remote GLM-4.7-Flash Q4_K_M inference on RTX 4090, Open WebUI and execution tools on the Mac-hosted environment. LAN API connectivity verified. Initial attempt at 32768 context per slot failed on a 32908-token request. Subsequent server configuration: total context 202752, parallel 1, ngl 99, flash attention on, K/V q8_0, 12 CPU threads. Server startup confirmed n_ctx_slot=202752 and model loaded. No claim of full GPU residency at this context without allocation telemetry.
