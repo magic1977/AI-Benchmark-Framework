@@ -52,7 +52,7 @@ cd /opt/models/glm
 wget -c https://huggingface.co/unsloth/GLM-4.7-Flash-GGUF/resolve/main/GLM-4.7-Flash-Q4_K_M.gguf
 ```
 
-**Potwierdzone:** wersja llama.cpp, urządzenie CUDA0 RTX 4090, udane benchmarki. Dokładny wynik `nvcc --version` i wszystkie logi instalacji nie zostały dostarczone. Liczba zadań kompilacji nie wpływa na wydajność inference. SM 89 dotyczy RTX 4090; dla innych GPU należy wykryć architekturę.
+**Potwierdzone:** wersja llama.cpp, urządzenie CUDA0 RTX 4090, udane benchmarki. Późniejsza detekcja frameworka potwierdziła nvcc 13.4.92; pełne logi instalacji nie zostały dostarczone. Liczba zadań kompilacji nie wpływa na wydajność inference. SM 89 dotyczy RTX 4090; dla innych GPU należy wykryć architekturę.
 
 ### Napotkane problemy
 - APT lock: PID 1170 `unattended-upgrade --download-only`; cache rósł. Nie usuwać plików blokad.
@@ -142,8 +142,8 @@ Test 32 slotów, próbki 13:47:17–13:48:32:
 
 Nie jest to porównanie identycznych kwantyzacji, runtime, promptów i wersji. Nie wyciągać wniosków o jakości odpowiedzi ani uniwersalnej przewadze GPU. Integracja Mac + PC jest planowana, nie potwierdzona.
 
-## 8. Kolejny etap — GLM długi kontekst (NOT RUN)
-Zatrzymać serwer, aby nie dublować alokacji GPU. Sprawdzić `llama-bench --help` dla konkretnego buildu. Planowany test łączony PP+TG:
+## 8. GLM długi kontekst (PASS — 15.12.2026)
+Zatrzymać serwer, aby nie dublować alokacji GPU. Sprawdzić `llama-bench --help` dla konkretnego buildu. Test łączony PP+TG (komenda z planu testowego):
 ```bash
 llama-bench -m /opt/models/glm/GLM-4.7-Flash-Q4_K_M.gguf \
   -ngl 99 -fa 1 -ctk q8_0 -ctv q8_0 -p 0 -n 0 \
@@ -152,7 +152,19 @@ llama-bench -m /opt/models/glm/GLM-4.7-Flash-Q4_K_M.gguf \
 ```
 `-pg` daje łączną szybkość prompt+generation, nie oddzielne PP i TG. Dla osobnych pomiarów użyć API z kontrolowaną tokenizacją i logami timings. Testować rosnąco, rejestrować OOM zamiast ukrywać niepowodzenie. Planowane również testy 4 × 16K i 8 × 8K, jakość odpowiedzi, GLM Q5, Qwen, porównanie identycznych wag na Mac i NVIDIA.
 
-## 9. Projekt przyszłego automatu benchmarkowego (NOT IMPLEMENTED)
+### Wyniki rzeczywiste — RTX 4090
+
+| Prompt tokens | Generation tokens | Combined PP+TG (tok/s) | Reported deviation |
+|---:|---:|---:|---:|
+| 8192 | 2048 | 711.37 | 42.38 |
+| 16384 | 2048 | 955.16 | 42.31 |
+| 32768 | 2048 | 1100.40 | 2.98 |
+| 65536 | 2048 | 987.84 | 0.15 |
+| 114688 | 2048 | 751.27 | 3.37 |
+
+Model: GLM-4.7-Flash Q4_K_M, 17.05 GiB, 29.94B, CUDA, ngl=99, K/V=q8_0, FA=1. Wszystkie pięć wierszy wynikowych dostarczono 15.12.2026. Maksymalny przetestowany syntetyczny workload: 116736 tokenów łącznie. Brak zgłoszonego OOM w dostarczonym fragmencie; pełny log zakończenia, telemetria i osobne PP/TG dla tej serii nie zostały dostarczone. Nie jest to test jakości rozumienia długiego kontekstu.
+
+## 9. Projekt automatu benchmarkowego (historyczny plan; MVP v0.1 dostępny)
 Proponowana struktura:
 ```text
 ai-benchmark/
@@ -203,3 +215,23 @@ Po zakończeniu testów: profesjonalna anglojęzyczna publikacja i grafika z arc
 - `Pasted text(20261215-134557).txt` — 16 slotów.
 - `Pasted text(20261215-134849).txt` — 32 sloty.
 - Historyczne wyniki Mac Studio z wcześniejszych testów użytkownika.
+
+## 13. Aktualizacja frameworka — 15.12.2026
+- Publiczne repozytorium: https://github.com/magic1977/AI-Benchmark-Framework ; tag początkowy v0.1.0.
+- Hardware detection PASS: Linux WSL2, RTX 4090, SM 8.9, 24564 MiB VRAM (23122 MiB wolne przed testem), 15878 MiB RAM (15141 MiB dostępne), CUDA toolkit 13.4.92, driver 617.42, 32 wątki CPU.
+- macOS: launcher i podstawowa detekcja PASS; GPU i dostępna pamięć niepełne. Priorytet dalszego rozwoju: Linux NVIDIA CUDA i AMD ROCm; Apple jako punkt odniesienia.
+- Automatyczny benchmark end-to-end, Qwen RTX, AMD i farmy GPU: NOT RUN.
+
+## 14. LinkedIn — English working draft (not published)
+
+**Building a reproducible GPU benchmark framework for local and cloud LLM inference**
+
+On a single RTX 4090 (24 GB), running GLM-4.7-Flash Q4_K_M with llama.cpp and CUDA, our preliminary manual benchmarks reached:
+
+- 8,767.89 tokens/s prompt processing (PP2048).
+- 203.37 tokens/s synthetic generation (TG512).
+- 940.48 tokens/s summed decode rates across 32 concurrent inference sessions; approximately 902.9 completion tokens/s over the server-log batch interval.
+- 114,688 input tokens + 2,048 generated tokens in a synthetic long-context benchmark (751.27 combined tokens/s).
+- 299.38 W maximum sampled GPU power and 65°C maximum sampled temperature during the 32-session test.
+
+The next step is reproducible testing across NVIDIA and AMD GPUs, including rented cloud instances, with hardware-aware model selection, Qwen and other models, and performance/cost reporting. Apple M2 Ultra is a historical reference, not an apples-to-apples comparison: model quantization and runtime differ. Concurrent inference is not equivalent to autonomous agent execution. The open-source-ready framework is currently an MVP; automated GPU runs and agentic quality tests remain to be validated. Repository: https://github.com/magic1977/AI-Benchmark-Framework
