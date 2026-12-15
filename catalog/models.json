@@ -1,0 +1,1 @@
+{"families":["GLM","Qwen","DeepSeek","Llama","Gemma","Mistral","GPT-OSS"],"profiles":{"glm-q4-reference":{"repo":"unsloth/GLM-4.7-Flash-GGUF","file":"GLM-4.7-Flash-Q4_K_M.gguf","revision":"main"}},"note":"Qwen reference requires exact local artifact or explicit repo/file/revision; discovery uses live metadata. No automatic quality ranking."}

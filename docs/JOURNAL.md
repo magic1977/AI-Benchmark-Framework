@@ -1,0 +1,205 @@
+# Local Agentic AI Lab — engineering journal
+
+**Data:** 15.12.2026 | **Status:** ongoing / v0.1
+
+## 1. Cel
+Powtarzalne benchmarki lokalnego inference i skalowania równoległych sesji na Mac Studio, PC z NVIDIA oraz wynajmowanych GPU. Docelowo jeden skrypt instalujący runtime, pobierający wskazane modele, uruchamiający testy, zapisujący surowe logi, telemetrię CSV i raport Markdown. Materiał do publikacji LinkedIn po zakończeniu testów.
+
+## 2. Środowisko
+| Parametr | PC NVIDIA | Mac Studio (historyczne pomiary) |
+|---|---|---|
+| GPU | RTX 4090, 24 563–24 564 MiB | M2 Ultra, 64 GB unified memory |
+| CPU | i9-13900KF, 32 wątki logiczne | M2 Ultra |
+| OS | Ubuntu 24.04.1 LTS / WSL2, kernel 6.6.87.2 | macOS |
+| RAM | 15 GiB dostępne dla WSL2, swap 4 GiB | 64 GB współdzielone |
+| Dysk | 920 GB wolne w systemie plików WSL | modele na zewnętrznym woluminie |
+| Runtime | llama.cpp 1.1.1-dev, build 13349, commit 17cc84664, GNU 13.3.0 | llama.cpp Metal / MLX |
+| CUDA | 13.4 (raport sterownika); KMD 617.42 | nie dotyczy |
+| Model | GLM-4.7-Flash Q4_K_M, Unsloth, 17.05 GiB, 29.94B | GLM-4.7-Flash Q8_0 / MLX 8-bit; Qwen 35B UD-Q4_K_M |
+
+## 3. Instalacja PC — komendy używane w sesji
+Uruchamiane jako root w WSL2. Nie instalować sterownika Linux NVIDIA w WSL; używać sterownika hosta Windows. Poniższe komendy odtwarzają ścieżkę instalacji z sesji; nie są jeszcze zweryfikowanym przenośnym instalatorem dla każdej dystrybucji i wersji CUDA.
+
+```bash
+cat /etc/os-release
+uname -r
+nvidia-smi
+nvcc --version
+free -h
+nproc
+lscpu | grep 'Model name'
+df -h /
+apt update
+apt install -y build-essential cmake git wget curl ninja-build libcurl4-openssl-dev
+cd /tmp
+wget https://developer.download.nvidia.com/compute/cuda/repos/ubuntu2404/x86_64/cuda-keyring_1.1-1_all.deb
+dpkg -i cuda-keyring_1.1-1_all.deb
+apt update
+apt install -y cuda-toolkit-13-4
+export PATH=/usr/local/cuda-13.4/bin:$PATH
+cd /opt
+git clone https://github.com/ggml-org/llama.cpp.git
+cd llama.cpp
+cmake -S . -B build -G Ninja \
+  -DCMAKE_BUILD_TYPE=Release -DGGML_CUDA=ON \
+  -DCMAKE_CUDA_ARCHITECTURES=89 -DGGML_CUDA_FA_ALL_QUANTS=ON
+cmake --build build --parallel 8
+export PATH=/opt/llama.cpp/build/bin:$PATH
+llama-server --version
+llama-cli --list-devices
+mkdir -p /opt/models/{glm,qwen,ocr}
+cd /opt/models/glm
+wget -c https://huggingface.co/unsloth/GLM-4.7-Flash-GGUF/resolve/main/GLM-4.7-Flash-Q4_K_M.gguf
+```
+
+**Potwierdzone:** wersja llama.cpp, urządzenie CUDA0 RTX 4090, udane benchmarki. Dokładny wynik `nvcc --version` i wszystkie logi instalacji nie zostały dostarczone. Liczba zadań kompilacji nie wpływa na wydajność inference. SM 89 dotyczy RTX 4090; dla innych GPU należy wykryć architekturę.
+
+### Napotkane problemy
+- APT lock: PID 1170 `unattended-upgrade --download-only`; cache rósł. Nie usuwać plików blokad.
+- `llama-server: command not found`: przed instalacją brak repozytorium w /opt i nvcc.
+- Port 8080 zajęty przez poprzedni serwer: sprawdzić `pgrep -af llama-server` oraz `ss -ltnp | grep ':8080'`, zakończyć tylko właściwy proces SIGTERM.
+- API lokalne 127.0.0.1; przed dostępem sieciowym dodać uwierzytelnienie i ograniczenia dostępu.
+
+## 4. Benchmark syntetyczny GLM
+```bash
+llama-bench -m /opt/models/glm/GLM-4.7-Flash-Q4_K_M.gguf \
+  -ngl 99 -fa 1 -p 2048,4096 -n 512 -r 3
+llama-bench -m /opt/models/glm/GLM-4.7-Flash-Q4_K_M.gguf \
+  -ngl 99 -fa 1 -p 512,2048,4096,8192,16384 -n 512,1024 -r 5
+```
+
+| Test | Pierwsza seria tok/s | Druga seria tok/s | Odchylenie (druga) |
+|---|---:|---:|---:|
+| PP512 | — | 8104.31 | 1313.72 |
+| PP2048 | 8289.07 | 8767.89 | 56.52 |
+| PP4096 | 5914.82 | 7716.52 | 45.45 |
+| PP8192 | — | 6379.74 | 14.48 |
+| PP16384 | — | 4492.99 | 523.30 |
+| TG512 | 205.89 | 203.37 | 0.76 |
+| TG1024 | — | 194.71 | 16.88 |
+
+Limit mocy w drugiej serii nie został jednoznacznie potwierdzony. Nie przypisywać jej do testu 300 W. Nazwa architektury w llama-bench: `deepseek2 30B.A3B Q4_K - Medium`.
+
+## 5. Testy API i continuous batching
+Serwer uruchamiany oddzielnie dla 4, 8, 16 i 32 slotów. Test jednego żądania wykonano na konfiguracji 4 slotów.
+```bash
+SLOTS=8 # 4 / 8 / 16 / 32
+llama-server -m /opt/models/glm/GLM-4.7-Flash-Q4_K_M.gguf \
+  --alias glm-4.7-flash --n-gpu-layers 99 --ctx-size 131072 \
+  --parallel "$SLOTS" --flash-attn on --cache-type-k q8_0 \
+  --cache-type-v q8_0 --threads 12 --host 127.0.0.1 --port 8080 --metrics
+```
+W drugim terminalu:
+```bash
+curl -s http://127.0.0.1:8080/health
+N=8 # 4 / 8 / 16 / 32
+mkdir -p /opt/benchmarks/glm/api-$N
+for i in $(seq 1 "$N"); do
+  curl -s http://127.0.0.1:8080/v1/chat/completions \
+    -H 'Content-Type: application/json' \
+    -d "{\"model\":\"glm-4.7-flash\",\"messages\":[{\"role\":\"user\",\"content\":\"Task $i: Write a comprehensive technical guide to deploying PostgreSQL in Docker with backups, monitoring and disaster recovery.\"}],\"max_tokens\":2048,\"temperature\":0.7,\"stream\":false}" \
+    > /opt/benchmarks/glm/api-$N/agent-$i.json &
+done
+wait
+```
+Powyższa komenda ujednolica katalog wyników; oryginalne testy zapisywały `/tmp/agent-$i.json`. Test pojedynczy używał promptu o Proxmox HA/Ceph, 24 tokeny; testy wieloslotowe PostgreSQL, około 27 tokenów na slot.
+
+| Aktywne sloty | Nominalny kontekst/slot | Tokeny wyjściowe | TG/slot średnio | Suma TG slotów | Czas od launch do release (s) | Efektywny TG (tok/s) |
+|---:|---:|---:|---:|---:|---:|---:|
+| 1 | 32768 | 2048 | 183.14 | 183.14 | 11.58 | 176.8 |
+| 4 | 32768 | 8192 | 96.71 | 386.83 | 22.60 | 362.5 |
+| 8 | 16384 | 16384 | 68.27 | 546.16 | 31.6945 | 516.93 |
+| 16 | 8192 | 32768 | 45.09 | 721.51 | 46.9913 | 697.32 |
+| 32 | 4096 | 65536 | 29.39 | 940.48 | 72.5823 | 902.92 |
+
+Suma TG to suma zaokrąglonych końcowych szybkości poszczególnych slotów, nie identyczna z przepustowością całej partii. Wynik 16 slotów skorygowano z 721.50 do 721.51 po odczycie pełnego logu. 8/16/32: liczba uruchomień i zakończeń oraz tokenów zweryfikowana z dostarczonych plików. 1/4: logi w rozmowie. Czasy nie obejmują cold start modelu ani rzeczywistego czasu klienta HTTP.
+
+## 6. Telemetria GPU
+```bash
+nvidia-smi -q -d POWER
+mkdir -p /opt/benchmarks/glm
+nvidia-smi --query-gpu=timestamp,power.draw,temperature.gpu,utilization.gpu,memory.used,clocks.sm \
+  --format=csv -lms 500 | tee /opt/benchmarks/glm/gpu.csv
+```
+Test 32 slotów, próbki 13:47:17–13:48:32:
+- Maks. zmierzona moc 299.38 W; limit fabryczny 450 W.
+- Maks. temperatura 65°C; GPU utilization maks. 81%.
+- VRAM 22621–22623 MiB / 24564 MiB; zapas 1941 MiB.
+- Taktowanie pod obciążeniem 2790–2805 MHz.
+- Po zakończeniu 25.67 W, model nadal w VRAM.
+- Wcześniej użytkownik zaobserwował około 500 W; brak zapisu potwierdzającego ten pik.
+- Nie wyliczać dokładnej energii całego zadania ani tokenów/J z samego piku. Potrzebna zsynchronizowana telemetria całego przebiegu i całkowanie mocy po czasie.
+
+## 7. Mac Studio — wcześniejsze punkty odniesienia
+| Test | Wynik |
+|---|---:|
+| GLM MLX 8-bit PP2048 | ~1155 tok/s |
+| GLM MLX 8-bit TG512 | ~52 tok/s |
+| GLM llama.cpp Q8_0 pojedynczy slot | ~45–60 tok/s |
+| GLM llama.cpp Q8_0 4 aktywne sloty | ~68.59 tok/s łącznie |
+| Qwen 35B UD-Q4_K_M PP | ~1115 tok/s |
+| Qwen 35B UD-Q4_K_M TG | ~56–60 tok/s |
+
+Nie jest to porównanie identycznych kwantyzacji, runtime, promptów i wersji. Nie wyciągać wniosków o jakości odpowiedzi ani uniwersalnej przewadze GPU. Integracja Mac + PC jest planowana, nie potwierdzona.
+
+## 8. Kolejny etap — GLM długi kontekst (NOT RUN)
+Zatrzymać serwer, aby nie dublować alokacji GPU. Sprawdzić `llama-bench --help` dla konkretnego buildu. Planowany test łączony PP+TG:
+```bash
+llama-bench -m /opt/models/glm/GLM-4.7-Flash-Q4_K_M.gguf \
+  -ngl 99 -fa 1 -ctk q8_0 -ctv q8_0 -p 0 -n 0 \
+  -pg 8192,2048 -pg 16384,2048 -pg 32768,2048 \
+  -pg 65536,2048 -pg 114688,2048 -r 3
+```
+`-pg` daje łączną szybkość prompt+generation, nie oddzielne PP i TG. Dla osobnych pomiarów użyć API z kontrolowaną tokenizacją i logami timings. Testować rosnąco, rejestrować OOM zamiast ukrywać niepowodzenie. Planowane również testy 4 × 16K i 8 × 8K, jakość odpowiedzi, GLM Q5, Qwen, porównanie identycznych wag na Mac i NVIDIA.
+
+## 9. Projekt przyszłego automatu benchmarkowego (NOT IMPLEMENTED)
+Proponowana struktura:
+```text
+ai-benchmark/
+  benchmark.sh
+  configs/
+    glm-q4.yaml
+    qwen-q4.yaml
+  scripts/
+    detect-hardware.sh
+    install-runtime.sh
+    fetch-models.sh
+    run-benchmarks.py
+    monitor-gpu.py
+    render-report.py
+  results/<run-id>/
+    hardware.json
+    manifest.json
+    commands.log
+    llama-bench.jsonl
+    server.log
+    gpu.csv
+    api/
+    summary.json
+    report.md
+```
+Docelowy interfejs (propozycja, nie istniejące polecenie): `./benchmark.sh --profile glm-q4 --suite full --output ./results`.
+
+Wymagania:
+- Wykrywać OS, CUDA, GPU, VRAM, compute capability, RAM, dysk, wersję runtime. Wariant Metal na Mac osobno.
+- Przypinać commit runtime i rewizję modelu, zapisywać SHA256 GGUF i konfigurację. Nie aktualizować sterowników hosta automatycznie; nie zakładać root na farmie.
+- Rozróżniać gotowy runtime, instalację z binariów oraz kompilację; wznawiać pobrania i nie nadpisywać cudzych usług.
+- Powtarzalne prompty i ustawienia, warmup, minimum 3–5 prób; zapisywać rozrzut, osobno cold/warm, PP, TG, TTFT, wall time, liczbę faktycznie ukończonych żądań, błędy i obcięcie kontekstu.
+- Testy 1/2/4/8/16/32 równoległych sesji w granicach VRAM; zarówno stały całkowity kontekst, jak i stały kontekst na slot (oddzielne serie).
+- Długie konteksty, kontrola faktycznej liczby tokenów, jakość odpowiedzi i osobny test rzeczywistych workflow agentowych z narzędziami.
+- Telemetria GPU/CPU/RAM, energia GPU w J/Wh, tokeny/J; oznaczać niedostępne metryki zamiast zgadywać. Koszt wynajmu za godzinę wprowadzany przez użytkownika, koszt na milion tokenów = stawka godzinowa × 1e6 / (3600 × efektywny TG), osobno koszt uruchomienia/pobrania.
+- Limity czasu, dysku i pamięci; bezpieczne sprzątanie tylko własnych procesów. API domyślnie localhost. Bez sekretów w raportach. Nie uruchamiać automatycznie płatnych instancji.
+- Raport Markdown + surowe dane maszynowe do późniejszej analizy, wykresów i publikacji.
+
+## 10. Porównania przyszłych GPU
+Kandydaci (nie testowani): RTX 3090, 4090, 5090, A100, H100, H200, L40S, RTX 6000 Ada / PRO. Porównywać identyczny model i kwantyzację, build, długość promptu, liczby slotów i cache, odnotowując wersję sterownika, zegary, power limit, środowisko współdzielone i cenę wynajmu. Nie utożsamiać sumarycznego TG z prędkością pojedynczej sesji.
+
+## 11. Publikacja LinkedIn
+Po zakończeniu testów: profesjonalna anglojęzyczna publikacja i grafika z architekturą Mac Studio + RTX 4090, skalowaniem, PP/TG, pamięcią i energią. Podkreślić lokalny inference jako fundament agentic AI, bez twierdzenia, że test równoległych requestów dowodzi autonomicznej pracy 32 agentów. Integracja oraz testy workflow muszą być potwierdzone oddzielnie.
+
+## 12. Źródła / ślad audytu
+- Rozmowa 15.12.2026: komendy, konfiguracje, PP/TG, logi 1/4 slotów, NVSMI i telemetria 32 slotów.
+- `Pasted text(20261215-134337).txt` — 8 slotów.
+- `Pasted text(20261215-134557).txt` — 16 slotów.
+- `Pasted text(20261215-134849).txt` — 32 sloty.
+- Historyczne wyniki Mac Studio z wcześniejszych testów użytkownika.
