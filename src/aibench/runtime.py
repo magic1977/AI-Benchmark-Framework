@@ -1,5 +1,6 @@
 import os, shutil, subprocess, re
 from pathlib import Path
+from .setup import find_tool
 
 def binaries(root, explicit=None):
     dirs=[Path(explicit)] if explicit else [root/'.runtime/llama.cpp/build/bin',Path('/opt/llama.cpp/build/bin')]
@@ -14,7 +15,7 @@ def install(root,hw,revision,run,jobs=None):
     if not re.fullmatch(r'[0-9a-fA-F]{7,40}',revision): raise ValueError('Supply pinned llama.cpp commit SHA, not branch')
     for tool in ('git','cmake','ninja'):
         if not shutil.which(tool): raise RuntimeError('Missing prerequisite: '+tool)
-    if hw['backend']=='cuda' and not hw['toolkit']: raise RuntimeError('CUDA toolkit nvcc unavailable. Install toolkit separately; never install Linux driver in WSL.')
+    if hw['backend']=='cuda' and not find_tool('nvcc'): raise RuntimeError('CUDA toolkit nvcc unavailable. Install toolkit separately; never install Linux driver in WSL.')
     dest=root/'.runtime/llama.cpp'; dest.parent.mkdir(parents=True,exist_ok=True)
     if dest.exists(): raise RuntimeError('Runtime directory exists; reuse or choose another workspace; no overwrite')
     run(['git','clone','https://github.com/ggml-org/llama.cpp.git',str(dest)],'clone')
@@ -23,6 +24,7 @@ def install(root,hw,revision,run,jobs=None):
     if hw['backend']=='cuda':
         arch=sorted({g['compute_cap'].replace('.','') for g in hw['gpus'] if re.fullmatch(r'\d+\.\d+',g['compute_cap'])})
         args+=['-DGGML_CUDA=ON','-DGGML_CUDA_FA_ALL_QUANTS=ON']
+        args+=['-DCMAKE_CUDA_COMPILER='+find_tool('nvcc')]
         if arch: args+=['-DCMAKE_CUDA_ARCHITECTURES='+';'.join(arch)]
     elif hw['backend']=='metal': args+=['-DGGML_METAL=ON']
     run(args,'configure'); run(['cmake','--build',str(dest/'build'),'--parallel',str(jobs or max(1,min(8,hw['threads'] or 1,(hw['available_ram_mib'] or hw['ram_mib'] or 2048)//2048)))],'build')
