@@ -235,3 +235,26 @@ On a single RTX 4090 (24 GB), running GLM-4.7-Flash Q4_K_M with llama.cpp and CU
 - 299.38 W maximum sampled GPU power and 65°C maximum sampled temperature during the 32-session test.
 
 The next step is reproducible testing across NVIDIA and AMD GPUs, including rented cloud instances, with hardware-aware model selection, Qwen and other models, and performance/cost reporting. Apple M2 Ultra is a historical reference, not an apples-to-apples comparison: model quantization and runtime differ. Concurrent inference is not equivalent to autonomous agent execution. The open-source-ready framework is currently an MVP; automated GPU runs and agentic quality tests remain to be validated. Repository: https://github.com/magic1977/AI-Benchmark-Framework
+
+## 15. Real-world agentic benchmark — H11 firmware workflow (2026-12-15)
+
+Remote GLM-4.7-Flash Q4_K_M inference on RTX 4090, Open WebUI and execution tools on the Mac-hosted environment. LAN API connectivity verified. Initial attempt at 32768 context per slot failed on a 32908-token request. Subsequent server configuration: total context 202752, parallel 1, ngl 99, flash attention on, K/V q8_0, 12 CPU threads. Server startup confirmed n_ctx_slot=202752 and model loaded. No claim of full GPU residency at this context without allocation telemetry.
+
+Parsed entire supplied server log (64 completed inference requests, including auxiliary requests):
+
+| Metric | Observed |
+|---|---:|
+| Prompt tokens actually evaluated (sum of prompt eval counters) | 81261 |
+| Generated tokens (sum of eval counters) | 20268 |
+| Prompt eval time | 64.3982 s |
+| Generation eval time | 256.02497 s |
+| Weighted PP | 1261.85 tok/s |
+| Weighted TG | 79.16 tok/s |
+| First launch to last release | 394.155422 s |
+| Max slot token count at release | 80569 |
+| Releases marked truncated | 0 of 64 |
+| LCP-based slot selections | 61 |
+
+Open WebUI reported millions of cumulative logical tokens; these are not equivalent to freshly evaluated prompt tokens because the server reused context prefixes. Do not use the UI totals as physical inference throughput. Reported agent workflow included archive extraction, filesystem inspection, repacking, handling command errors, comparing checksums and writing a Markdown report. Agent-reported rootfs checksum match and artifact persistence remain independently unverified; final workflow status PARTIAL, not PASS. UI temporarily switched to an empty report tab; conversation later recovered. The reported 78-second duration is not verified end-to-end wall time. No GPU power or memory telemetry was supplied for this run. No private LAN addresses, machine identifiers, raw firmware or project files are included in this public journal.
+
+Publication candidate: a real multi-step engineering workflow with 64 completed server inference requests, prefix reuse and approximately 80.6K observed context occupancy. Distinguish workflow execution from independently verified artifact correctness.
